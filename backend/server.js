@@ -179,6 +179,76 @@ app.post('/api/incidents/:id/chat', async (req, res) => {
   }
 });
 
+// Streaming chat endpoint for real-time AI responses
+app.post('/api/incidents/:id/chat/stream', async (req, res) => {
+  const { id } = req.params;
+  const { message, history } = req.body;
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+
+  try {
+    const { incidentCache, streamChatAgent } = require('./agents/chatAgent');
+
+    if (!incidentCache.has(id)) {
+      const { getConnector } = require('./connectors');
+      const connector = getConnector(process.env.CONNECTOR_TYPE);
+
+      const fromTime = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+      const toTime = new Date().toISOString();
+
+      const [logs, metrics, alertCount] = await Promise.all([
+        connector.fetchLogs(id, { from: fromTime, to: toTime }),
+        connector.fetchMetrics(id),
+        connector.fetchAlerts(id)
+      ]);
+
+      const incidentBase = generateIncident(id);
+      const incident = { ...incidentBase, alertCount };
+
+      const { runTimelineAgent } = require('./agents/timelineAgent');
+      const timeline = await runTimelineAgent({ logs, metrics, alerts: alertCount });
+
+      const { runBlameAgent } = require('./agents/blameAgent');
+      const blame = await runBlameAgent({
+        timelineResult: timeline,
+        metrics,
+        logs,
+        incidentStartAt: incident.startedAt
+      });
+
+      const { runFixAgent } = require('./agents/fixAgent');
+      const fixes = await runFixAgent({
+        blameResults: blame,
+        timelineResult: timeline,
+        incidentTitle: incident.title
+      });
+
+      const { synthesize } = require('./agents/narrativeSynthesizer');
+      const narrative = synthesize({ timeline, blame, fixes, incident });
+
+      incidentCache.set(id, { timeline, blame, narrative, incident });
+    }
+
+    await streamChatAgent({
+      incidentId: id,
+      message,
+      history,
+      onChunk: (text) => {
+        res.write(`data: ${JSON.stringify({ text })}\n\n`);
+      }
+    });
+
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+  } catch (error) {
+    console.error(`Error streaming interview query for incident [${id}]:`, error);
+    res.write(`data: ${JSON.stringify({ text: 'NERVE encountered an error analyzing this incident. Please try again.', done: true })}\n\n`);
+    res.end();
+  }
+});
+
 // Diagnostic endpoint
 app.get('/health', (req, res) => {
   res.json({ status: 'OK', service: 'NERVE-TELEMETRY-ENGINE' });

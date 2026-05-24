@@ -70,3 +70,39 @@
   background-size: 300% 300%;
   animation: gradient-bg 6s ease infinite;
 }
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes livePulseSweep {
+  0% { transform: translateX(730px); opacity: 0; }
+  5% { opacity: 0.85; }
+  95% { opacity: 0.85; }
+  100% { transform: translateX(0px); opacity: 0; }
+}
+
+.live-pulse-line {
+  animation: livePulseSweep 3s linear infinite;
+}
+
+@keyframes blastPulseRing {
+  0% { r: 32; stroke-opacity: 0.8; }
+  100% { r: 52; stroke-opacity: 0; }
+}
+
+.blast-pulse-ring {
+  animation: blastPulseRing 2s ease-out infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+@keyframes typingDot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+.typing-dot {
+  animation: typingDot 1.2s ease-in-out infinite;
+}

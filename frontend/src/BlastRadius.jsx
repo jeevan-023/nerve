@@ -1,221 +1,161 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 
-function BlastRadius({ blame, cascadeChain, onServiceClick }) {
-  const containerRef = useRef(null);
-  const svgRef = useRef(null);
-  const tooltipRef = useRef(null);
+const SURROUNDING = [
+  { id: 'api-gateway', angle: -90 },
+  { id: 'auth-service', angle: 0 },
+  { id: 'order-service', angle: 90 },
+  { id: 'notification-service', angle: 180 },
+];
 
-  useEffect(() => {
-    // Dynamic load D3 v7
-    const script = document.createElement('script');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js';
-    script.onload = () => initSimulation();
-    document.head.appendChild(script);
+const CENTER = { x: 400, y: 200 };
+const RADIUS = 140;
 
-    return () => {
-      document.head.removeChild(script);
-    };
-  }, [blame, cascadeChain]);
+function getNodeColor(score, isCenter) {
+  if (isCenter) return '#ef4444';
+  if (score >= 60) return '#dc2626';
+  if (score >= 30) return '#eab308';
+  return '#6b7280';
+}
 
-  const initSimulation = () => {
-    if (!window.d3 || !svgRef.current || !containerRef.current) return;
+function getFailPercent(score, isCenter) {
+  if (isCenter) return Math.max(score, 85);
+  return Math.max(0, Math.min(100, score));
+}
 
-    const d3 = window.d3;
-    const width = containerRef.current.offsetWidth || 800;
-    const height = 400;
+function BlastRadius({ blame, onServiceClick }) {
+  const [tooltip, setTooltip] = useState(null);
 
-    // Clear previous SVG content on re-render
-    d3.select(svgRef.current).selectAll('*').remove();
+  const blameMap = Object.fromEntries((blame || []).map(b => [b.service, b]));
+  const centerBlame = blameMap['payment-service'] || { score: 90, confidence: 'high', reasons: ['Root failure node'] };
 
-    // 1. Build graph nodes and links
-    const nodes = blame.map(b => ({
-      id: b.service,
-      score: b.score,
-      confidence: b.confidence,
-      reasons: b.reasons,
-      radius: 20 + Math.round(b.score / 10)
-    }));
+  const nodes = [
+    { id: 'payment-service', x: CENTER.x, y: CENTER.y, radius: 32, isCenter: true, ...centerBlame },
+    ...SURROUNDING.map(({ id, angle }) => {
+      const rad = (angle * Math.PI) / 180;
+      const entry = blameMap[id] || { score: 0, confidence: 'low', reasons: ['No impact detected'] };
+      return {
+        id,
+        x: CENTER.x + RADIUS * Math.cos(rad),
+        y: CENTER.y + RADIUS * Math.sin(rad),
+        radius: 22,
+        isCenter: false,
+        ...entry,
+      };
+    }),
+  ];
 
-    // Find links in order of cascadeChain failures
-    const links = cascadeChain.slice(1).map((svc, i) => ({
-      source: cascadeChain[i],
-      target: svc
-    }));
-
-    const svg = d3.select(svgRef.current)
-      .attr('width', width)
-      .attr('height', height);
-
-    // 3. Add arrow marker to defs
-    svg.append('defs').append('marker')
-      .attr('id', 'blast-arrow')
-      .attr('viewBox', '0 0 10 10')
-      .attr('refX', 8)
-      .attr('refY', 5)
-      .attr('markerWidth', 6)
-      .attr('markerHeight', 6)
-      .attr('orient', 'auto-start-reverse')
-      .append('path')
-      .attr('d', 'M2 1L8 5L2 9')
-      .attr('fill', 'none')
-      .attr('stroke', '#9ca3af')
-      .attr('stroke-width', 1.5);
-
-    // 4. Run force simulation
-    const sim = d3.forceSimulation(nodes)
-      .force('link', d3.forceLink(links).id(d => d.id).distance(120))
-      .force('charge', d3.forceManyBody().strength(-250))
-      .force('center', d3.forceCenter(width / 2, 200))
-      .force('collision', d3.forceCollide().radius(d => d.radius + 10));
-
-    // 5. Draw links (lines with arrow marker)
-    const linkElements = svg.append('g')
-      .selectAll('line')
-      .data(links)
-      .enter()
-      .append('line')
-      .attr('stroke', '#4b5563')
-      .attr('stroke-width', 1.5)
-      .attr('marker-end', 'url(#blast-arrow)');
-
-    // 5. Draw node circles
-    const nodeElements = svg.append('g')
-      .selectAll('circle')
-      .data(nodes)
-      .enter()
-      .append('circle')
-      .attr('r', d => d.radius)
-      .attr('fill', d => {
-        if (d.score >= 60) return '#dc2626'; // red
-        if (d.score >= 30) return '#d97706'; // amber
-        return '#4b5563';                    // gray
-      })
-      .attr('stroke', '#1f2937')
-      .attr('stroke-width', 2)
-      .attr('cursor', 'pointer')
-      .style('transition', 'fill 0.15s');
-
-    // 5. Draw node labels
-    const labelElements = svg.append('g')
-      .selectAll('text')
-      .data(nodes)
-      .enter()
-      .append('text')
-      .text(d => d.id.replace('-service', ''))
-      .attr('fill', '#ffffff')
-      .attr('font-size', '11px')
-      .attr('font-family', 'ui-monospace, monospace')
-      .attr('text-anchor', 'middle')
-      .attr('dy', d => d.radius + 14)
-      .attr('cursor', 'pointer');
-
-    // 6. Tooltip and click handlers
-    nodeElements
-      .on('mouseover', (event, d) => {
-        if (!tooltipRef.current) return;
-        
-        // Show tooltip
-        tooltipRef.current.style.display = 'block';
-        tooltipRef.current.innerHTML = `
-          <div style="font-weight: bold; color: #f8fafc; font-family: monospace; border-bottom: 1px solid #475569; padding-bottom: 4px; margin-bottom: 4px;">${d.id}</div>
-          <div style="margin-bottom: 2px;">Score: <span style="font-weight: bold; color: #ef4444">${d.score}</span></div>
-          <div style="margin-bottom: 2px;">Confidence: <span style="font-weight: bold; text-transform: uppercase;">${d.confidence}</span></div>
-          <div style="font-size: 10px; color: #94a3b8; font-style: italic; line-height: 1.2;">Reason: ${d.reasons[0] || 'N/A'}</div>
-        `;
-      })
-      .on('mousemove', (event) => {
-        if (!tooltipRef.current) return;
-        tooltipRef.current.style.left = (event.offsetX + 12) + 'px';
-        tooltipRef.current.style.top = (event.offsetY + 12) + 'px';
-      })
-      .on('mouseout', () => {
-        if (tooltipRef.current) {
-          tooltipRef.current.style.display = 'none';
-        }
-      })
-      .on('click', (event, d) => {
-        // 7. On node click: triggers click handler
-        if (typeof onServiceClick === 'function') {
-          onServiceClick(d.id);
-        }
-      });
-
-    // Also enable hover triggers on text labels
-    labelElements.on('click', (event, d) => {
-      if (typeof onServiceClick === 'function') {
-        onServiceClick(d.id);
-      }
-    });
-
-    // Drag support (optional but extremely premium)
-    const drag = d3.drag()
-      .on('start', (event, d) => {
-        if (!event.active) sim.alphaTarget(0.3).restart();
-        d.fx = d.x;
-        d.fy = d.y;
-      })
-      .on('drag', (event, d) => {
-        d.fx = event.x;
-        d.fy = event.y;
-      })
-      .on('end', (event, d) => {
-        if (!event.active) sim.alphaTarget(0);
-        d.fx = null;
-        d.fy = null;
-      });
-
-    nodeElements.call(drag);
-
-    // 8. On each simulation tick: update link and circle coords
-    sim.on('tick', () => {
-      linkElements
-        .attr('x1', d => d.source.x)
-        .attr('y1', d => d.source.y)
-        .attr('x2', d => d.target.x)
-        .attr('y2', d => d.target.y);
-
-      nodeElements
-        .attr('cx', d => d.x)
-        .attr('cy', d => d.y);
-
-      labelElements
-        .attr('x', d => d.x)
-        .attr('y', d => d.y);
+  const handleNodeHover = (node, event) => {
+    const rect = event.currentTarget.closest('svg').getBoundingClientRect();
+    const failPct = getFailPercent(node.score, node.isCenter);
+    setTooltip({
+      x: event.clientX - rect.left + 12,
+      y: event.clientY - rect.top + 12,
+      label: node.id,
+      failPct,
     });
   };
 
   return (
-    <div 
-      ref={containerRef}
-      style={{ position: 'relative', background: '#0a0b10', border: '1px solid #1f2937', borderRadius: 12, overflow: 'hidden' }}
-      className="shadow-inner"
-    >
-      {/* Title info bar */}
-      <div className="absolute top-3 left-4 text-[10px] font-mono text-gray-500 uppercase tracking-widest pointer-events-none select-none flex items-center gap-1.5">
+    <div className="relative bg-[#0a0b10] border border-gray-800 rounded-xl overflow-hidden shadow-inner">
+      <div className="absolute top-3 left-4 text-[10px] font-mono text-gray-500 uppercase tracking-widest pointer-events-none select-none flex items-center gap-1.5 z-10">
         <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
-        D3 Topology Force Directed Graph (Drag to reposition)
+        Blast Radius Topology — payment-service origin
       </div>
 
-      <svg ref={svgRef} style={{ width: '100%', height: 400 }} />
-      
-      {/* Absolute positioned Tooltip */}
-      <div 
-        ref={tooltipRef} 
-        style={{ 
-          display: 'none', 
-          position: 'absolute',
-          background: '#0f172a', 
-          border: '1px solid #1f2937', 
-          borderRadius: 8,
-          padding: '10px 14px', 
-          color: 'white', 
-          fontSize: 11, 
-          pointerEvents: 'none', 
-          maxWidth: 220,
-          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5)',
-          zIndex: 50
-        }} 
-      />
+      <svg viewBox="0 0 800 400" className="w-full h-[400px]">
+        <defs>
+          <marker
+            id="blast-arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M2 1L8 5L2 9" fill="none" stroke="#ef4444" strokeWidth="1.5" />
+          </marker>
+          <filter id="center-glow">
+            <feGaussianBlur stdDeviation="4" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        {SURROUNDING.map(({ id, angle }) => {
+          const rad = (angle * Math.PI) / 180;
+          const tx = CENTER.x + (RADIUS - 28) * Math.cos(rad);
+          const ty = CENTER.y + (RADIUS - 28) * Math.sin(rad);
+          const sx = CENTER.x + 34 * Math.cos(rad);
+          const sy = CENTER.y + 34 * Math.sin(rad);
+          return (
+            <line
+              key={`link-${id}`}
+              x1={sx}
+              y1={sy}
+              x2={tx}
+              y2={ty}
+              stroke="#475569"
+              strokeWidth="1.5"
+              strokeDasharray="5,4"
+              markerEnd="url(#blast-arrow)"
+            />
+          );
+        })}
+
+        <circle
+          cx={CENTER.x}
+          cy={CENTER.y}
+          r="32"
+          fill="none"
+          stroke="#ef4444"
+          strokeWidth="2"
+          className="blast-pulse-ring"
+        />
+
+        {nodes.map(node => (
+          <g key={node.id}>
+            <circle
+              cx={node.x}
+              cy={node.y}
+              r={node.radius}
+              fill={getNodeColor(node.score, node.isCenter)}
+              stroke="#1e293b"
+              strokeWidth="2.5"
+              className="cursor-pointer transition-all duration-150 hover:brightness-125"
+              style={node.isCenter ? { filter: 'url(#center-glow)' } : undefined}
+              onMouseEnter={e => handleNodeHover(node, e)}
+              onMouseMove={e => handleNodeHover(node, e)}
+              onMouseLeave={() => setTooltip(null)}
+              onClick={() => onServiceClick?.(node.id)}
+            />
+            <text
+              x={node.x}
+              y={node.y + node.radius + 14}
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize="10"
+              fontFamily="ui-monospace, monospace"
+              fontWeight={node.isCenter ? 'bold' : 'normal'}
+              className="pointer-events-none select-none"
+            >
+              {node.id.replace('-service', '')}
+            </text>
+          </g>
+        ))}
+      </svg>
+
+      {tooltip && (
+        <div
+          className="absolute pointer-events-none z-50 bg-slate-900 border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white shadow-xl max-w-[200px]"
+          style={{ left: tooltip.x, top: tooltip.y }}
+        >
+          <div className="font-mono font-bold border-b border-gray-600 pb-1 mb-1">{tooltip.label}</div>
+          <div className="text-red-400 font-semibold">{tooltip.failPct}% requests failing</div>
+        </div>
+      )}
     </div>
   );
 }

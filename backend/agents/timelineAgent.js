@@ -15,14 +15,21 @@ async function runTimelineAgent({ logs, metrics, alerts }) {
     };
   }
 
-  // 1. Filter logs to only ERROR and WARN level entries
-  const filteredLogs = logs.filter(log => log.level === 'ERROR' || log.level === 'WARN');
+  const isErrorLevel = (lvl) => lvl === 'ERROR' || lvl === 'CRITICAL';
+
+  // 1. Filter logs to CRITICAL, ERROR, WARN, and key INFO entries for timeline
+  const filteredLogs = logs.filter(log => 
+    log.level === 'CRITICAL' || 
+    log.level === 'ERROR' || 
+    log.level === 'WARN' || 
+    (log.level === 'INFO' && (log.message.includes('exhausted') || log.message.includes('Latency') || log.message.includes('OPEN') || log.message.includes('timeout') || log.message.includes('retry') || log.message.includes('threshold')))
+  );
 
   // 2. Sort by timestamp ascending
   filteredLogs.sort((a, b) => toMs(a.timestamp) - toMs(b.timestamp));
 
-  // Extract ERROR specific logs for cascade analysis
-  const errorLogs = filteredLogs.filter(log => log.level === 'ERROR');
+  // Extract ERROR/CRITICAL specific logs for cascade analysis
+  const errorLogs = filteredLogs.filter(log => isErrorLevel(log.level));
 
   if (errorLogs.length === 0) {
     // Return early if there are no ERROR entries
@@ -40,7 +47,7 @@ async function runTimelineAgent({ logs, metrics, alerts }) {
     };
   }
 
-  // 3. First ERROR entry is firstFailure
+  // 3. First ERROR/CRITICAL entry is firstFailure
   const firstError = errorLogs[0];
   const firstFailure = {
     at: firstError.timestamp,
@@ -48,7 +55,7 @@ async function runTimelineAgent({ logs, metrics, alerts }) {
     description: firstError.message
   };
 
-  // 4. Walk forward through sorted ERROR entries to build cascadeChain
+  // 4. Walk forward through sorted ERROR/CRITICAL entries to build cascadeChain
   const cascadeChain = [firstFailure.service];
   let lastFailureTime = toMs(firstFailure.at);
 
@@ -62,32 +69,38 @@ async function runTimelineAgent({ logs, metrics, alerts }) {
     }
   }
 
-  // 5. durationMinutes: difference between last and first ERROR divided by 60000, rounded to 1 decimal
+  // 5. durationMinutes: difference between last and first ERROR/CRITICAL divided by 60000, rounded to 1 decimal
   const lastError = errorLogs[errorLogs.length - 1];
   const durationMs = toMs(lastError.timestamp) - toMs(firstError.timestamp);
   const durationMinutes = parseFloat((durationMs / 60000).toFixed(1));
 
-  // 6. Map each significant ERROR/WARN event to a human-readable description
+  // 6. Map each significant CRITICAL/ERROR/WARN/INFO event to a human-readable description
   const events = filteredLogs.map((log, idx) => {
     let description = log.message;
 
-    // Enhance description for cascading failure events
-    if (log.level === 'ERROR') {
+    if (isErrorLevel(log.level)) {
       const serviceIdx = cascadeChain.indexOf(log.service);
       if (serviceIdx > 0) {
         const upstreamService = cascadeChain[serviceIdx - 1];
-        description = `${log.service} threw error cascading from ${upstreamService}: ${log.message}`;
+        description = `${log.service} threw ${log.level.toLowerCase()} cascading from ${upstreamService}: ${log.message}`;
       } else {
         description = `Root failure on ${log.service}: ${log.message}`;
       }
     }
+
+    // Assign appropriate visual severity indicator
+    let severity = 'MEDIUM';
+    if (log.level === 'CRITICAL') severity = 'CRITICAL';
+    else if (log.level === 'ERROR') severity = 'HIGH';
+    else if (log.level === 'WARN') severity = 'MEDIUM';
+    else severity = 'LOW';
 
     return {
       at: log.timestamp,
       service: log.service,
       type: log.level,
       description: description,
-      severity: log.level === 'ERROR' ? 'HIGH' : 'MEDIUM'
+      severity: severity
     };
   });
 

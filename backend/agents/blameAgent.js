@@ -81,17 +81,20 @@ async function runBlameAgent({ timelineResult, metrics, logs, incidentStartAt })
       reasons.push("Had zero errors prior to the incident start (-10)");
     }
 
-    // Determine confidence threshold
+    // Clamp score to 0-100 range
+    const clampedScore = Math.max(0, Math.min(100, score));
+
+    // Determine confidence threshold based on clamped score
     let confidence = "low";
-    if (score >= 60) {
+    if (clampedScore >= 60) {
       confidence = "high";
-    } else if (score >= 30) {
+    } else if (clampedScore >= 30) {
       confidence = "medium";
     }
 
     return {
       service,
-      score,
+      score: clampedScore,
       confidence,
       reasons
     };
